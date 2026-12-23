@@ -152,6 +152,16 @@ pub async fn serve<H: Host>(hub: Arc<Hub<H>>, listener: Listener) {
     }
 }
 
+fn tool_names<H: Host>(hub: &Hub<H>, agent: i64) -> Option<Vec<&'static str>> {
+    let agent = hub.agents.agent(agent).ok()?;
+    Some(
+        hub.tools_for(&agent)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect(),
+    )
+}
+
 async fn connection<H: Host, S>(hub: Arc<Hub<H>>, stream: S) -> std::io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
@@ -195,9 +205,20 @@ where
         Ok(running) => {
             let peer = running.peer().clone();
             let mut changes = hub.agents.subscribe();
-            // The tool list follows the access: tell the agent when it may change.
+            let tools = tool_names(&hub, agent);
+            let hub = Arc::clone(&hub);
+            // The app also watches activity and connections; only a changed list
+            // requires this peer to fetch its tools again.
             let watch = tokio::spawn(async move {
+                let Some(mut tools) = tools else { return };
                 while changes.changed().await.is_ok() {
+                    let Some(current) = tool_names(&hub, agent) else {
+                        break;
+                    };
+                    if current == tools {
+                        continue;
+                    }
+                    tools = current;
                     if peer.notify_tool_list_changed().await.is_err() {
                         break;
                     }

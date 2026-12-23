@@ -21,6 +21,88 @@ struct Client {
     write: OwnedWriteHalf,
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn routine_calls_do_not_announce_a_changed_tool_list() {
+    unchanged_tools_after_activity(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_agent_activity_does_not_announce_a_changed_tool_list() {
+    unchanged_tools_after_activity(true).await;
+}
+
+async fn unchanged_tools_after_activity(other_agent: bool) {
+    use hyperbox_mcp::access::Preset;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Agents::in_memory().unwrap());
+    let columns = [1, 2].map(|n| Column {
+        account: AccountId(n),
+        calendar: true,
+    });
+    let mut access = Access::new(&columns);
+    let (agent, key) = agents.add("Test", Kind::Other, &access).unwrap();
+    let (other, _) = agents.add("Other", Kind::Other, &access).unwrap();
+    agents.set_allowed(true).unwrap();
+    let hub = Arc::new(Hub::new(Arc::clone(&agents), Arc::new(FakeHost::default())));
+    let listener = server::bind(dir.path()).unwrap().unwrap();
+    let serving = tokio::spawn(server::serve(hub, listener));
+    let (mut client, answer) = Client::hello(&server::socket_path(dir.path()), &key).await;
+    assert_eq!(answer, server::OK);
+    client
+        .send(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"}}}),
+        )
+        .await;
+    client.answer(1).await.unwrap();
+    client
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+    // A real list request is the initialization barrier before changing access.
+    client
+        .send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .await;
+    client.answer(2).await.unwrap();
+    access.set_preset(Preset::Organize, &columns);
+    agents.set_access(agent.id, &access).unwrap();
+    let notification: Value = serde_json::from_str(&client.line().await.unwrap()).unwrap();
+    assert_eq!(notification["method"], "notifications/tools/list_changed");
+
+    let activity = agents.subscribe();
+    if other_agent {
+        agents.touch(other.id);
+    } else {
+        client
+            .send(
+                json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "hyperbox_status", "arguments": {}}}),
+            )
+            .await;
+        loop {
+            let response: Value = serde_json::from_str(&client.line().await.unwrap()).unwrap();
+            assert_ne!(response["method"], "notifications/tools/list_changed");
+            if response["id"] == 3 {
+                assert_eq!(response["result"]["isError"], false);
+                break;
+            }
+        }
+    }
+    assert!(
+        activity.has_changed().unwrap(),
+        "the app still sees activity"
+    );
+    let mut line = String::new();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), client.read.read_line(&mut line))
+            .await
+            .is_err(),
+        "activity changes no tools: {line}"
+    );
+    serving.abort();
+}
+
 impl Client {
     async fn hello(path: &std::path::Path, key: &str) -> (Self, String) {
         let stream = UnixStream::connect(path).await.unwrap();
