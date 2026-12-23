@@ -345,7 +345,7 @@ function parseEvent(c: Component, zone: string, self: string | null): Parsed | n
     else if (end) length = { days: 0, ms: Math.max(0, end.ms - start.ms) };
   } else if (durProp) {
     const dur = parseDuration(durProp.value);
-    if (dur) length = start.allDay ? { days: dur.days, ms: 0 } : { days: 0, ms: Math.max(0, dur.days * DAY + dur.ms) };
+    if (dur) length = start.allDay ? { days: dur.days, ms: 0 } : { days: Math.max(0, dur.days), ms: Math.max(0, dur.ms) };
   }
   const exdates = new Set<number>();
   const exDays = new Set<string>();
@@ -387,7 +387,11 @@ function parseEvent(c: Component, zone: string, self: string | null): Parsed | n
 
 function endOf(e: Parsed, start: Time): number {
   if (start.allDay) return wallInstant(addDays(start.date, e.length.days), 0, start.zone);
-  return start.ms + e.length.ms;
+  // RFC 5545: add nominal days in the event's zone before exact hours and seconds.
+  const afterDays = e.length.days
+    ? wallInstantShifted(addDays(start.date, e.length.days), start.minute, start.zone) + start.second * 1000
+    : start.ms;
+  return afterDays + e.length.ms;
 }
 
 /** The start times of an event in [from, to), its exceptions removed. */

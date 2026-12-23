@@ -132,6 +132,45 @@ test("durations", () => {
   assert.equal(parseDuration("PT"), null);
 });
 
+for (const [date, duration, end] of [
+  ["20260328", "P1D", "2026-03-29T07:00:00Z"],
+  ["20261024", "P1D", "2026-10-25T08:00:00Z"],
+  ["20260328", "P1DT2H", "2026-03-29T09:00:00Z"],
+  ["20260325", "P1W", "2026-04-01T07:00:00Z"],
+]) {
+  test(`timed ${duration} from ${date} keeps nominal days across DST`, () => {
+    const text = cal(["UID:nominal", `DTSTART;TZID=Europe/Berlin:${date}T090000`, `DURATION:${duration}`]);
+    const blocks = busyFromIcs(text, range, { zone: "UTC" });
+    assert.equal(blocks.length, 1);
+    assert.equal(iso(blocks[0].end), end);
+  });
+}
+
+test("each recurring DURATION has its own nominal day length", () => {
+  const text = cal(["UID:daily", "DTSTART;TZID=Europe/Berlin:20260327T090000", "DURATION:P1D", "RRULE:FREQ=DAILY;COUNT=4"]);
+  assert.deepEqual(busyFromIcs(text, range, { zone: "UTC" }).map((b) => iso(b.end)), [
+    "2026-03-28T08:00:00Z", "2026-03-29T07:00:00Z", "2026-03-30T07:00:00Z", "2026-03-31T07:00:00Z",
+  ]);
+});
+
+test("PT24H and a recurring DTEND keep their exact duration", () => {
+  const exact = cal(["UID:hours", "DTSTART;TZID=Europe/Berlin:20260328T090000", "DURATION:PT24H"]);
+  assert.equal(iso(busyFromIcs(exact, range, { zone: "UTC" })[0].end), "2026-03-29T08:00:00Z");
+  const recurring = cal(["UID:exact", "DTSTART;TZID=Europe/Berlin:20260327T090000", "DTEND;TZID=Europe/Berlin:20260328T090000", "RRULE:FREQ=DAILY;COUNT=3"]);
+  assert.deepEqual(busyFromIcs(recurring, range, { zone: "UTC" }).map((b) => iso(b.end)), [
+    "2026-03-28T08:00:00Z", "2026-03-29T08:00:00Z", "2026-03-30T07:00:00Z",
+  ]);
+});
+
+test("UTC and all-day nominal durations retain their endpoints", () => {
+  const utc = cal(["UID:utc", "DTSTART:20260328T090000Z", "DURATION:P1D"]);
+  assert.equal(iso(busyFromIcs(utc, range, { zone: "UTC" })[0].end), "2026-03-29T09:00:00Z");
+  const allDay = cal(["UID:date", "DTSTART;VALUE=DATE:20260329", "DURATION:P1D"]);
+  assert.deepEqual(busyFromIcs(allDay, range, { zone: "Europe/Berlin" }).map((b) => [iso(b.start), iso(b.end)]), [
+    ["2026-03-28T23:00:00Z", "2026-03-29T22:00:00Z"],
+  ]);
+});
+
 test("writer: escaping, folding at 75 octets, and a round trip with the marker", () => {
   const text = icsCalendar(
     {
