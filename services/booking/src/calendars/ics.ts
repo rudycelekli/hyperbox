@@ -320,7 +320,7 @@ function* ruleDates(rule: Rule, startDate: string): Generator<string> {
 interface Parsed {
   uid: string;
   start: Time;
-  /** Exact length of a timed event; whole days of an all-day one. */
+  /** Nominal calendar days followed by exact milliseconds; all-day events use only days. */
   length: { days: number; ms: number };
   rule: Rule | null;
   exdates: Set<number>;
